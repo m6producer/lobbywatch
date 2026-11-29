@@ -1,0 +1,42 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+
+test('lobbies isolate members, protect the host remote, and share chat and playback', async t => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'lobbywatch-test-'));
+ const child = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, PORT: '0', DATA_DIR: directory }, stdio: ['ignore', 'pipe', 'pipe'] });
+ t.after(async () => { child.kill(); await once(child, 'exit'); await rm(directory, { recursive: true, force: true }); });
+ const base = await new Promise((resolve, reject) => { child.once('error', reject); child.stdout.on('data', chunk => { const match = chunk.toString().match(/http:\/\/localhost:\d+/); if (match) resolve(match[0]); }); child.stderr.on('data', chunk => reject(new Error(chunk.toString()))); });
+ async function request(route, data, session) { const response = await fetch(base + '/api/rooms' + route, { method: data === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json', ...(session ? { Authorization: 'Bearer ' + session } : {}) }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) }); return { status: response.status, body: await response.json() }; }
+ assert.equal((await fetch(base)).status, 200);
+ const created = await request('', { name: 'Movie night', displayName: 'Alex' }); assert.equal(created.status, 201);
+ const { code, hostKey } = created.body;
+ const host = (await request('/' + code + '/join', { name: 'Alex', hostKey })).body;
+ const guest = (await request('/' + code + '/join', { name: 'Sam' })).body;
+ assert.equal(host.host, true); assert.equal(guest.host, false);
+ assert.equal(host.room.hostHash, undefined);
+ const playback = { videoId: 'dQw4w9WgXcQ', playing: true, position: 42 };
+ assert.equal((await request('/' + code + '/playback', playback, guest.session)).status, 403);
+ assert.equal((await request('/' + code + '/playback', playback, host.session)).status, 200);
+ assert.equal((await request('/' + code + '/playback', { ...playback, position: -1 }, host.session)).status, 400);
+ assert.equal((await request('/' + code + '/chat', { text: 'Hello everyone!' }, guest.session)).status, 200);
+ const shared = await request('/' + code, undefined, host.session);
+ assert.equal(shared.body.videoId, playback.videoId); assert.equal(shared.body.position, 42); assert.equal(shared.body.playing, true);
+ assert.equal(shared.body.messages[0].text, 'Hello everyone!'); assert.equal(shared.body.members.length, 2);
+ assert.equal((await request('/' + code)).status, 401);
+ const other = (await request('', { name: 'Other', displayName: 'Jo' })).body;
+ assert.equal((await request('/' + other.code + '/chat', { text: 'Not my lobby' }, guest.session)).status, 401);
+ assert.equal((await request('/' + code + '/end', {}, guest.session)).status, 403);
+ await request('/' + code + '/leave', {}, guest.session);
+ assert.equal((await request('/' + code, undefined, guest.session)).status, 401);
+ const remainingGuest = (await request('/' + code + '/join', { name: 'Taylor' })).body;
+ assert.equal((await request('/' + code + '/end', {}, host.session)).status, 200);
+ assert.equal((await request('/' + code, undefined, remainingGuest.session)).status, 410);
+ assert.equal((await request('/' + code + '/join', { name: 'Taylor' })).status, 410);
+ assert.equal((await request('/' + code + '/chat', { text: 'After ending' }, remainingGuest.session)).status, 410);
+ assert.equal((await request('/' + code + '/playback', playback, host.session)).status, 410);
+});
