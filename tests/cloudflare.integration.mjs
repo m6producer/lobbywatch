@@ -38,11 +38,31 @@ test('Cloudflare runtime persists lobbies, authenticates sockets, broadcasts cha
  assert.equal((await guestSocket.wait(m => m.type === 'state')).room.hostHash, undefined);
  const badSocket = new WebSocket(base.replace('http:', 'ws:') + '/api/rooms/' + code + '/socket', ['lobbywatch', 'session.invalid']); sockets.push(badSocket);
  await new Promise((resolve, reject) => { badSocket.addEventListener('error', resolve, { once: true }); badSocket.addEventListener('open', () => reject(new Error('Unauthenticated socket accepted')), { once: true }); });
+ assert.equal(host.room.allowGuestQueue, false);
+ assert.equal((await request('/' + code + '/queue', { action: 'add', videoId: 'jNQXAC9IVRw' }, guest.session)).status, 403);
+ assert.equal((await request('/' + code + '/settings', { allowGuestQueue: true }, guest.session)).status, 403);
+ assert.equal((await request('/' + code + '/settings', { allowGuestQueue: true }, host.session)).status, 200);
+ assert.equal((await request('/' + code + '/queue', { action: 'add', videoId: 'invalid' }, guest.session)).status, 400);
+ const queued = await request('/' + code + '/queue', { action: 'add', videoId: 'jNQXAC9IVRw' }, guest.session);
+ assert.equal(queued.body.queue[0].name, 'Sam');
+ const itemId = queued.body.queue[0].id;
+ assert.equal((await request('/' + code + '/queue', { action: 'play', id: itemId }, guest.session)).status, 403);
+ const played = await request('/' + code + '/queue', { action: 'play', id: itemId }, host.session);
+ assert.equal(played.body.videoId, 'jNQXAC9IVRw'); assert.equal(played.body.queue.length, 0);
+ await request('/' + code + '/settings', { allowGuestQueue: false }, host.session);
+ assert.equal((await request('/' + code + '/queue', { action: 'add', videoId: 'jNQXAC9IVRw' }, guest.session)).status, 403);
+ for (const [creator, partner] of [['Husband', ' WIFE '], ['wife', 'husband']]) {
+  const couple = (await request('', { name: 'Date night', displayName: creator })).body;
+  const ordinary = (await request('/' + couple.code + '/join', { name: 'Friend' })).body;
+  assert.equal(ordinary.room.romantic, false);
+  const joined = (await request('/' + couple.code + '/join', { name: partner })).body;
+  assert.equal(joined.room.romantic, true);
+ }
  const playback = { videoId: 'jNQXAC9IVRw', playing: true, position: 20 };
  assert.equal((await request('/' + code + '/playback', playback, guest.session)).status, 403);
  assert.equal((await request('/' + code + '/end', {}, guest.session)).status, 403);
  assert.equal((await request('/' + code + '/playback', playback, host.session)).status, 200);
- assert.equal((await guestSocket.wait(m => m.room?.videoId === playback.videoId)).room.position, 20);
+ assert.equal((await guestSocket.wait(m => m.room?.videoId === playback.videoId && m.room?.position === playback.position)).room.position, 20);
  await request('/' + code + '/chat', { text: 'Together on Cloudflare' }, guest.session);
  await hostSocket.wait(m => m.room?.messages.some(message => message.text === 'Together on Cloudflare'));
  guestSocket.ws.send('ping'); await guestSocket.wait(m => m.type === 'pong');

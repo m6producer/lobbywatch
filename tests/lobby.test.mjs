@@ -10,7 +10,7 @@ test('lobbies isolate members, protect the host remote, and share chat and playb
  const directory = await mkdtemp(path.join(os.tmpdir(), 'lobbywatch-test-'));
  const child = spawn(process.execPath, ['server.mjs'], { env: { ...process.env, PORT: '0', DATA_DIR: directory }, stdio: ['ignore', 'pipe', 'pipe'] });
  t.after(async () => { child.kill(); await once(child, 'exit'); await rm(directory, { recursive: true, force: true }); });
- const base = await new Promise((resolve, reject) => { child.once('error', reject); child.stdout.on('data', chunk => { const match = chunk.toString().match(/http:\/\/localhost:\d+/); if (match) resolve(match[0]); }); child.stderr.on('data', chunk => reject(new Error(chunk.toString()))); });
+ const base = await new Promise((resolve, reject) => { child.once('error', reject); child.stdout.on('data', chunk => { const match = chunk.toString().match(/http:\/\/localhost:\d+/); if (match) resolve(match[0].replace('localhost', '127.0.0.1')); }); child.stderr.on('data', chunk => reject(new Error(chunk.toString()))); });
  async function request(route, data, session) { const response = await fetch(base + '/api/rooms' + route, { method: data === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json', ...(session ? { Authorization: 'Bearer ' + session } : {}) }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) }); return { status: response.status, body: await response.json() }; }
  assert.equal((await fetch(base)).status, 200);
  const created = await request('', { name: 'Movie night', displayName: 'Alex' }); assert.equal(created.status, 201);
@@ -19,6 +19,26 @@ test('lobbies isolate members, protect the host remote, and share chat and playb
  const guest = (await request('/' + code + '/join', { name: 'Sam' })).body;
  assert.equal(host.host, true); assert.equal(guest.host, false);
  assert.equal(host.room.hostHash, undefined);
+ assert.equal(host.room.allowGuestQueue, false);
+ assert.equal((await request('/' + code + '/queue', { action: 'add', videoId: 'jNQXAC9IVRw' }, guest.session)).status, 403);
+ assert.equal((await request('/' + code + '/settings', { allowGuestQueue: true }, guest.session)).status, 403);
+ assert.equal((await request('/' + code + '/settings', { allowGuestQueue: true }, host.session)).status, 200);
+ assert.equal((await request('/' + code + '/queue', { action: 'add', videoId: 'invalid' }, guest.session)).status, 400);
+ const queued = await request('/' + code + '/queue', { action: 'add', videoId: 'jNQXAC9IVRw' }, guest.session);
+ assert.equal(queued.body.queue[0].name, 'Sam');
+ const itemId = queued.body.queue[0].id;
+ assert.equal((await request('/' + code + '/queue', { action: 'play', id: itemId }, guest.session)).status, 403);
+ const played = await request('/' + code + '/queue', { action: 'play', id: itemId }, host.session);
+ assert.equal(played.body.videoId, 'jNQXAC9IVRw'); assert.equal(played.body.queue.length, 0);
+ await request('/' + code + '/settings', { allowGuestQueue: false }, host.session);
+ assert.equal((await request('/' + code + '/queue', { action: 'add', videoId: 'jNQXAC9IVRw' }, guest.session)).status, 403);
+ for (const [creator, partner] of [['Husband', ' WIFE '], ['wife', 'husband']]) {
+  const couple = (await request('', { name: 'Date night', displayName: creator })).body;
+  const ordinary = (await request('/' + couple.code + '/join', { name: 'Friend' })).body;
+  assert.equal(ordinary.room.romantic, false);
+  const joined = (await request('/' + couple.code + '/join', { name: partner })).body;
+  assert.equal(joined.room.romantic, true);
+ }
  const playback = { videoId: 'dQw4w9WgXcQ', playing: true, position: 42 };
  assert.equal((await request('/' + code + '/playback', playback, guest.session)).status, 403);
  assert.equal((await request('/' + code + '/playback', playback, host.session)).status, 200);

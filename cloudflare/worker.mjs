@@ -1,3 +1,4 @@
+import { romanticPair, queueAction } from '../room-features.mjs';
 import { DurableObject } from 'cloudflare:workers';
 
 const clean = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -35,7 +36,7 @@ export default {
     }
     fail(503, 'Please try creating your lobby again.');
    }
-   const match = url.pathname.match(/^\/api\/rooms\/([A-Z0-9]{6})(?:\/(join|chat|playback|leave|end|socket))?$/);
+   const match = url.pathname.match(/^\/api\/rooms\/([A-Z0-9]{6})(?:\/(join|chat|playback|queue|settings|leave|end|socket))?$/);
    if (!match) fail(404, 'Lobby not found.');
    return env.LOBBIES.get(env.LOBBIES.idFromName(match[1])).fetch(request);
   } catch (error) { return errorResponse(error); }
@@ -79,7 +80,7 @@ export class Lobby extends DurableObject {
   if (url.pathname === '/create') {
    if (this.room) return json({ error: 'Code already used.' }, 409);
    const { code, name, hostName } = await body(request); const hostKey = token();
-   this.room = { code, name, hostName, hostHash: await hash(hostKey), videoId: '', playing: false, position: 0, updatedAt: Date.now(), revision: 0, messages: [] };
+   this.room = { code, name, hostName, hostHash: await hash(hostKey), videoId: '', playing: false, position: 0, updatedAt: Date.now(), revision: 0, messages: [], queue: [], allowGuestQueue: false, romantic: false };
    await this.save(); return json({ code, hostKey }, 201);
   }
   if (!this.room) fail(404, 'That lobby does not exist. Check the code and try again.');
@@ -105,6 +106,7 @@ export class Lobby extends DurableObject {
    if (Object.keys(this.sessions).length >= 500) fail(429, 'This lobby has reached its session limit.');
    const host = await hash(clean(input.hostKey, 200)) === this.room.hostHash; const session = token();
    this.sessions[session] = { name: host ? this.room.hostName : name, host, seen: Date.now() };
+   if (!host && romanticPair(this.room.hostName, name)) this.room.romantic = true;
    await this.save(); this.broadcast(); return json({ session, host, room: this.snapshot() });
   }
   const session = request.headers.get('Authorization')?.replace(/^Bearer /, ''); const member = this.sessions[session];
@@ -125,7 +127,14 @@ export class Lobby extends DurableObject {
   if (action === 'chat') {
    this.limited('chat:' + session, 20, 10000); const text = clean(input.text, 500); if (!text) fail(400, 'Write a message first.');
    this.room.messages.push({ id: token(), name: member.name, host: member.host, text, at: Date.now() }); this.room.messages = this.room.messages.slice(-150);
-  } else if (action === 'playback') {
+  } else if (action === 'settings') {
+    if (!member.host) fail(403, 'Only the host can change lobby settings.');
+    if (typeof input.allowGuestQueue !== 'boolean') fail(400, 'Invalid queue setting.');
+    this.room.allowGuestQueue = input.allowGuestQueue;
+   } else if (action === 'queue') {
+    this.limited('queue:' + session, 30);
+    queueAction(this.room, member, input, token, fail);
+   } else if (action === 'playback') {
    if (!member.host) fail(403, 'Only the host can control playback.'); this.limited('playback:' + session, 120);
    if (typeof input.videoId !== 'string' || !/^[\w-]{11}$/.test(input.videoId) || typeof input.playing !== 'boolean' || !Number.isFinite(input.position) || input.position < 0 || input.position > 86400) fail(400, 'Invalid playback update.');
    Object.assign(this.room, { videoId: input.videoId, playing: input.playing, position: input.position, updatedAt: Date.now(), revision: this.room.revision + 1 });

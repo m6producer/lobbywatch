@@ -53,7 +53,7 @@ function connectLive(generation) {
 // Correct guest drift locally without generating a network request every second.
 setInterval(() => { if (current && state && socket?.readyState === WebSocket.OPEN) syncPlayer(state); }, 1000);
 function schedulePoll() { poll = setTimeout(async () => { if (!current) return; try { render(await api('/' + current.code)); $('playbackLabel').textContent = '◉  Connected · Everyone watching together'; } catch (e) { if (e.status === 410) return lobbyEnded(); $('playbackLabel').textContent = 'Reconnecting…'; if (e.status === 401) { const restore = { ...current }; try { await join(restore.code, restore.name, restore.hostKey); return; } catch (error) { if (error.status === 410) return lobbyEnded(); } } } schedulePoll(); }, 1000); }
-function render(room) { room.receivedAt = Date.now(); state = room; $('roomTitle').textContent = room.name; document.title = room.name + ' · LobbyWatch'; $('memberCount').textContent = room.members.length; $('members').textContent = room.members.map(m => m.name + (m.host ? ' ♛' : '')).join(' · '); $('hostLabel').textContent = 'Remote held by ' + room.hostName; const latest = room.messages.at(-1)?.id || 'empty'; if (latest !== lastMessage) { const area = $('messages'); const bottom = area.scrollHeight - area.scrollTop - area.clientHeight < 90; area.replaceChildren(); if (!room.messages.length) { const empty = document.createElement('div'); empty.className = 'chat-empty'; const title = document.createElement('h3'); title.textContent = 'You made it.'; const text = document.createElement('p'); text.textContent = 'Say hello. Your next shared moment starts here.'; empty.append(title, text); area.append(empty); } for (const m of room.messages) { const item = document.createElement('div'); item.className = 'message'; const head = document.createElement('div'); head.className = 'message-head'; const name = document.createElement('strong'); name.textContent = m.name; head.append(name); if (m.host) { const badge = document.createElement('small'); badge.textContent = 'HOST'; head.append(badge); } const time = document.createElement('time'); time.textContent = new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); head.append(time); const text = document.createElement('p'); text.textContent = m.text; item.append(head, text); area.append(item); } if (bottom || lastMessage === '') area.scrollTop = area.scrollHeight; lastMessage = latest; } syncPlayer(room); }
+function render(room) { room.receivedAt = Date.now(); state = room; renderQueue(room); $('roomTitle').textContent = room.name; document.title = room.name + ' · LobbyWatch'; $('memberCount').textContent = room.members.length; $('members').textContent = room.members.map(m => m.name + (m.host ? ' ♛' : '')).join(' · '); $('hostLabel').textContent = 'Remote held by ' + room.hostName; const latest = room.messages.at(-1)?.id || 'empty'; if (latest !== lastMessage) { const area = $('messages'); const bottom = area.scrollHeight - area.scrollTop - area.clientHeight < 90; area.replaceChildren(); if (!room.messages.length) { const empty = document.createElement('div'); empty.className = 'chat-empty'; const title = document.createElement('h3'); title.textContent = 'You made it.'; const text = document.createElement('p'); text.textContent = 'Say hello. Your next shared moment starts here.'; empty.append(title, text); area.append(empty); } for (const m of room.messages) { const item = document.createElement('div'); item.className = 'message'; const head = document.createElement('div'); head.className = 'message-head'; const name = document.createElement('strong'); name.textContent = m.name; head.append(name); if (m.host) { const badge = document.createElement('small'); badge.textContent = 'HOST'; head.append(badge); } const time = document.createElement('time'); time.textContent = new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); head.append(time); const text = document.createElement('p'); text.textContent = m.text; item.append(head, text); area.append(item); } if (bottom || lastMessage === '') area.scrollTop = area.scrollHeight; lastMessage = latest; } syncPlayer(room); }
 let ytPromise;
 function loadYouTube() { if (window.YT?.Player) return Promise.resolve(); if (!ytPromise) ytPromise = new Promise((resolve, reject) => { window.onYouTubeIframeAPIReady = resolve; const script = document.createElement('script'); script.src = 'https://www.youtube.com/iframe_api'; script.onerror = () => { ytPromise = null; reject(new Error('YouTube could not load. Check your connection and reload.')); }; document.head.append(script); }); return ytPromise; }
 let creating = false;
@@ -86,3 +86,39 @@ if (new URLSearchParams(location.search).has('ended')) { toast('The host ended t
 const requestedCode = new URLSearchParams(location.search).get('lobby')?.toUpperCase();
 if (saved && (!requestedCode || requestedCode === saved.code)) join(saved.code, saved.name, saved.hostKey).catch(e => { if (e.status === 410) return lobbyEnded(); toast(e.message); showDialog('join', requestedCode || saved.code); });
 else if (requestedCode) showDialog('join', requestedCode);
+
+function renderQueue(room) {
+ document.body.classList.toggle('romantic', !!room.romantic);
+ $('roomStatus').textContent = room.romantic ? '♥ DATE NIGHT' : current.host ? 'YOU ARE THE HOST' : 'WATCHING TOGETHER';
+ $('queuePanel').classList.remove('hidden');
+ $('allowGuestQueue').checked = !!room.allowGuestQueue;
+ $('queueForm').classList.toggle('hidden', !current.host && !room.allowGuestQueue);
+ $('queueHint').textContent = room.allowGuestQueue ? 'Everyone can add a video. The host chooses what plays next.' : 'The host can enable guest submissions.';
+ $('queueCount').textContent = (room.queue || []).length;
+ const list = $('queueList'); list.replaceChildren();
+ for (const item of room.queue || []) {
+  const row = document.createElement('li');
+  const link = document.createElement('a'); link.href = 'https://www.youtube.com/watch?v=' + item.videoId; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = item.videoId;
+  const by = document.createElement('span'); by.textContent = 'Added by ' + item.name;
+  row.append(link, by);
+  if (current.host) for (const action of ['play', 'remove']) {
+   const button = document.createElement('button'); button.type = 'button'; button.className = 'button quiet'; button.textContent = action === 'play' ? 'Play now' : 'Remove';
+   button.onclick = async () => { button.disabled = true; try { render(await api('/' + current.code + '/queue', { action, id: item.id })); } catch (e) { toast(e.message); button.disabled = false; } };
+   row.append(button);
+  }
+  list.append(row);
+ }
+}
+$('allowGuestQueue').onchange = async event => {
+ const checkbox = event.target; checkbox.disabled = true;
+ try { render(await api('/' + current.code + '/settings', { allowGuestQueue: checkbox.checked })); }
+ catch (e) { checkbox.checked = !!state.allowGuestQueue; toast(e.message); }
+ finally { checkbox.disabled = false; }
+};
+$('queueForm').onsubmit = async event => {
+ event.preventDefault(); const videoId = videoIdFrom($('queueUrl').value.trim());
+ if (!videoId) return toast('Enter a valid YouTube video link.');
+ const button = event.submitter; button.disabled = true;
+ try { render(await api('/' + current.code + '/queue', { action: 'add', videoId })); $('queueUrl').value = ''; }
+ catch (e) { toast(e.message); } finally { button.disabled = false; }
+};
